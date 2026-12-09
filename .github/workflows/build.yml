@@ -67,7 +67,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           python -m PyInstaller `
-            --onefile `
+            --onedir `
             --windowed `
             --name "MSD 4PL Analysis" `
             --hidden-import scipy.optimize `
@@ -84,7 +84,24 @@ jobs:
             --hidden-import plotly.colors `
             --collect-all matplotlib `
             msd_4pl_analysis.py
-          Compress-Archive -Path "dist\MSD 4PL Analysis.exe" -DestinationPath "${{ matrix.zip_name }}"
+          Compress-Archive -Path "dist\MSD 4PL Analysis" -DestinationPath "${{ matrix.zip_name }}"
+
+      # Run the built app end to end on a synthetic plate before releasing it.
+      # Onedir starts a worker pool without re-extracting an archive per
+      # worker (the reason for the switch), so this also reports wall time.
+      - name: Smoke-test built app (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          python tests/make_smoke_data.py smoke
+          $exe = "dist\MSD 4PL Analysis\MSD 4PL Analysis.exe"
+          if (-not (Test-Path "dist\MSD 4PL Analysis\_internal")) { throw "onedir build has no _internal folder" }
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList '--msd','smoke\smoke_msd.txt','--platemap','smoke\smoke_platemap.csv','--output','smoke\out.xlsx','--units','pg/mL'
+          $sw.Stop()
+          Write-Host ("exit code {0}, {1:N1} s" -f $p.ExitCode, $sw.Elapsed.TotalSeconds)
+          if ($p.ExitCode -ne 0) { throw "app exited with $($p.ExitCode)" }
+          if (-not (Test-Path "smoke\out.xlsx")) { throw "no output workbook produced" }
+          if (-not (Test-Path "smoke\out.html")) { throw "no HTML report produced" }
 
       # ── Upload to GitHub Release ───────────────────────────────────────
       - name: Upload to Release
@@ -97,7 +114,7 @@ jobs:
             ### Download
             | Platform | File |
             |----------|------|
-            | Windows  | `MSD-4PL-Analysis-Windows.zip` → extract and run `MSD 4PL Analysis.exe` |
+            | Windows  | `MSD-4PL-Analysis-Windows.zip` → extract the folder and run `MSD 4PL Analysis.exe` inside it (keep the `_internal` folder beside it) |
             | macOS    | `MSD-4PL-Analysis-macOS.zip` → extract and open `MSD 4PL Analysis.app` |
 
             > **In-app updates:** The app will automatically notify you when a newer release is available.

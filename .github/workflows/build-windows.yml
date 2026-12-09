@@ -32,7 +32,7 @@ jobs:
       - name: Build executable
         run: |
           python -m PyInstaller `
-            --onefile `
+            --onedir `
             --windowed `
             --name "MSD_4PL_Analysis" `
             --hidden-import scipy.optimize `
@@ -50,9 +50,22 @@ jobs:
             --collect-all matplotlib `
             msd_4pl_analysis.py
 
-      - name: Upload executable as artifact
+      - name: Smoke-test built app
+        run: |
+          python tests/make_smoke_data.py smoke
+          $exe = "dist\MSD_4PL_Analysis\MSD_4PL_Analysis.exe"
+          if (-not (Test-Path "dist\MSD_4PL_Analysis\_internal")) { throw "onedir build has no _internal folder" }
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList '--msd','smoke\smoke_msd.txt','--platemap','smoke\smoke_platemap.csv','--output','smoke\out.xlsx','--units','pg/mL'
+          $sw.Stop()
+          Write-Host ("exit code {0}, {1:N1} s" -f $p.ExitCode, $sw.Elapsed.TotalSeconds)
+          if ($p.ExitCode -ne 0) { throw "app exited with $($p.ExitCode)" }
+          if (-not (Test-Path "smoke\out.xlsx")) { throw "no output workbook produced" }
+          if (-not (Test-Path "smoke\out.html")) { throw "no HTML report produced" }
+
+      - name: Upload app folder as artifact
         uses: actions/upload-artifact@v4
         with:
           name: MSD_4PL_Analysis_Windows
-          path: dist/MSD_4PL_Analysis.exe
+          path: dist/MSD_4PL_Analysis/
           retention-days: 90
