@@ -67,6 +67,10 @@ jobs:
             Get-Process | Where-Object { $_.Path -like "*MSD*" } | Stop-Process -Force -ErrorAction SilentlyContinue
             throw "app did not exit within 180 s"
           }
+          Start-Sleep -Seconds 10
+          $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "*MSD_4PL_Analysis*" })
+          Write-Host ("processes still alive 10 s after exit: {0}" -f $left.Count)
+          $left | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-List
           if ($p.ExitCode -ne 0) { throw "app exited with $($p.ExitCode)" }
           if (-not (Test-Path "smoke\out.xlsx")) { throw "no output workbook produced" }
           if (-not (Test-Path "smoke\out.html")) { throw "no HTML report produced" }
