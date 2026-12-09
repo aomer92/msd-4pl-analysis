@@ -35,6 +35,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Test Windows updater
+        if: runner.os == 'Windows'
+        run: python tests/test_windows_updater.py
+
       # ── macOS build ────────────────────────────────────────────────────
       - name: Build (macOS)
         if: runner.os == 'macOS'

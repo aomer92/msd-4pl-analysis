@@ -26,6 +26,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install numpy pandas scipy openpyxl matplotlib plotly pyinstaller
 
+      - name: Test Windows updater
+        run: python tests/test_windows_updater.py
+
       - name: Build executable
         run: |
           python -m PyInstaller `

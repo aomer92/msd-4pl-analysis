@@ -130,7 +130,7 @@ import copy
 import threading, urllib.request
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
-__version__ = "1.21.0"
+__version__ = "1.22.0"
 
 # ── Auto-update check ─────────────────────────────────────────────────────────
 _GITHUB_REPO  = "aomer92/msd-4pl-analysis"
@@ -218,43 +218,90 @@ def _download_file(url, dest_path, progress_cb=None):
                 if progress_cb:
                     progress_cb(done, total)
 
-def _install_update_windows(zip_path, new_exe_name="MSD 4PL Analysis.exe"):
-    """Extract new exe from zip, write a swap .bat, exit.
-    The .bat waits for this process to end, copies, relaunches."""
-    import zipfile as _zf
-    stage_dir = os.path.join(tempfile.gettempdir(), "_msd_update_stage")
-    os.makedirs(stage_dir, exist_ok=True)
+_ONEDIR_MARKER = "_internal"      # PyInstaller >= 6 onedir support folder
 
-    # Extract zip, look for the exe
-    with _zf.ZipFile(zip_path) as z:
-        z.extractall(stage_dir)
+def _find_update_exe(stage_dir, preferred="MSD 4PL Analysis.exe"):
+    """Locate the new .exe in an extracted update zip.
 
-    # Find the exe in the extracted tree
-    new_exe = None
+    Returns (exe_path, is_onedir).  The update is a *onedir* build when an
+    `_internal` folder sits next to the exe; otherwise it is a single-file exe.
+    Prefers an exe named `preferred`, then the shallowest .exe found."""
+    exes = []
     for root_d, _dirs, files in os.walk(stage_dir):
         for fname in files:
             if fname.lower().endswith(".exe"):
-                new_exe = os.path.join(root_d, fname)
-                break
-        if new_exe:
-            break
-    if not new_exe:
+                exes.append(os.path.join(root_d, fname))
+    if not exes:
         raise FileNotFoundError("No .exe found in update zip")
+    exes.sort(key=lambda p: (os.path.basename(p).lower() != preferred.lower(),
+                             p.count(os.sep), p.lower()))
+    new_exe = exes[0]
+    is_onedir = os.path.isdir(os.path.join(os.path.dirname(new_exe), _ONEDIR_MARKER))
+    return new_exe, is_onedir
+
+def _build_windows_update_bat(new_exe, is_onedir, current_exe, stage_dir,
+                              wait_seconds=3, relaunch=True):
+    """Return the text of the swap .bat for a Windows in-app update.
+
+    Single-file update: copy the new exe over the running one.
+    Onedir update: copy the whole folder (exe + _internal) over the install
+    folder.  The old `_internal` is renamed aside first and restored if the
+    copy fails, so a failed update never leaves a half-installed app.  Files
+    next to the exe that the update does not contain are left untouched (no
+    mirror/purge), so installing into a shared folder cannot delete anything."""
+    import ntpath        # the .bat is Windows-only: build its paths the Windows way
+    cur_dir = ntpath.dirname(current_exe)
+    lines = ["@echo off", 'set "MSD_UPDATE_FAILED="']
+    if wait_seconds:
+        lines += [":: Wait for the old process to fully exit",
+                  f"timeout /t {int(wait_seconds)} /nobreak >nul"]
+    if not is_onedir:
+        lines.append(f'copy /Y "{new_exe}" "{current_exe}"')
+        launch_exe = current_exe
+    else:
+        new_dir = ntpath.dirname(new_exe)
+        launch_exe = ntpath.join(cur_dir, ntpath.basename(new_exe))
+        internal = ntpath.join(cur_dir, _ONEDIR_MARKER)
+        lines += [
+            f'if exist "{internal}.old" rmdir /S /Q "{internal}.old"',
+            f'if exist "{internal}" ren "{internal}" "{_ONEDIR_MARKER}.old"',
+            f'robocopy "{new_dir}" "{cur_dir}" /E /IS /IT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >nul',
+            "if errorlevel 8 (",
+            f'  if exist "{internal}" rmdir /S /Q "{internal}"',
+            f'  if exist "{internal}.old" ren "{internal}.old" "{_ONEDIR_MARKER}"',
+            f'  set "MSD_UPDATE_FAILED=1"',
+            ")",
+            f'if not defined MSD_UPDATE_FAILED if exist "{internal}.old" rmdir /S /Q "{internal}.old"',
+        ]
+        if relaunch:
+            lines.append(f'if defined MSD_UPDATE_FAILED start "" "{current_exe}"')
+    if relaunch:
+        if is_onedir:
+            lines.append(f'if not defined MSD_UPDATE_FAILED start "" "{launch_exe}"')
+        else:
+            lines.append(f'start "" "{launch_exe}"')
+    lines += [":: Clean up staging folder", f'rmdir /S /Q "{stage_dir}"',
+              'del "%~f0"']
+    return "\n".join(lines) + "\n"
+
+def _install_update_windows(zip_path, new_exe_name="MSD 4PL Analysis.exe"):
+    """Extract the update zip, write a swap .bat, exit.
+    Handles both a single-file .exe and a onedir folder (exe + _internal).
+    The .bat waits for this process to end, swaps the files, relaunches."""
+    import zipfile as _zf
+    stage_dir = os.path.join(tempfile.gettempdir(), "_msd_update_stage")
+    shutil.rmtree(stage_dir, ignore_errors=True)    # never mix with a stale stage
+    os.makedirs(stage_dir, exist_ok=True)
+
+    with _zf.ZipFile(zip_path) as z:
+        z.extractall(stage_dir)
+
+    new_exe, is_onedir = _find_update_exe(stage_dir, new_exe_name)
 
     current_exe = _current_exe_path()
     bat_path = os.path.join(tempfile.gettempdir(), "_msd_updater.bat")
-    bat_content = (
-        "@echo off\n"
-        ":: Wait 3 s for the old process to fully exit\n"
-        "timeout /t 3 /nobreak >nul\n"
-        f'copy /Y "{new_exe}" "{current_exe}"\n'
-        f'start "" "{current_exe}"\n'
-        ":: Clean up staging folder\n"
-        f'rmdir /S /Q "{stage_dir}"\n'
-        "del \"%~f0\"\n"
-    )
     with open(bat_path, "w") as f:
-        f.write(bat_content)
+        f.write(_build_windows_update_bat(new_exe, is_onedir, current_exe, stage_dir))
 
     # Launch the batch file hidden, then let GUI code call sys.exit()
     subprocess.Popen(
