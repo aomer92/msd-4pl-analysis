@@ -91,14 +91,22 @@ jobs:
       # worker (the reason for the switch), so this also reports wall time.
       - name: Smoke-test built app (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 8
         run: |
           python tests/make_smoke_data.py smoke
           $exe = "dist\MSD 4PL Analysis\MSD 4PL Analysis.exe"
           if (-not (Test-Path "dist\MSD 4PL Analysis\_internal")) { throw "onedir build has no _internal folder" }
           $sw = [Diagnostics.Stopwatch]::StartNew()
-          $p = Start-Process -FilePath $exe -Wait -PassThru -ArgumentList '--msd','smoke\smoke_msd.txt','--platemap','smoke\smoke_platemap.csv','--output','smoke\out.xlsx','--units','pg/mL'
+          $p = Start-Process -FilePath $exe -PassThru -ArgumentList '--msd','smoke\smoke_msd.txt','--platemap','smoke\smoke_platemap.csv','--output','smoke\out.xlsx','--units','pg/mL'
+          $done = $p.WaitForExit(180000)
           $sw.Stop()
-          Write-Host ("exit code {0}, {1:N1} s" -f $p.ExitCode, $sw.Elapsed.TotalSeconds)
+          Write-Host ("exited={0} after {1:N1} s; xlsx={2} html={3}" -f $done, $sw.Elapsed.TotalSeconds, (Test-Path "smoke\out.xlsx"), (Test-Path "smoke\out.html"))
+          if (-not $done) {
+            Write-Host "--- processes still running:"
+            Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*MSD*" } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-List
+            Get-Process | Where-Object { $_.Path -like "*MSD*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+            throw "app did not exit within 180 s"
+          }
           if ($p.ExitCode -ne 0) { throw "app exited with $($p.ExitCode)" }
           if (-not (Test-Path "smoke\out.xlsx")) { throw "no output workbook produced" }
           if (-not (Test-Path "smoke\out.html")) { throw "no HTML report produced" }
